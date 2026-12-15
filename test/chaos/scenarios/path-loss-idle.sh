@@ -38,6 +38,7 @@ scenario_run() {
         else
             verdict=FAIL; reason+="$n-never-ready "
         fi
+        s "$ip" '. /etc/nox/nox.conf && test -e "$NOX_DEVICE"' 15 || { verdict=FAIL; reason+="$n-link-missing "; }
         local after; after=$(s "$ip" "nox metrics 2>/dev/null | awk '/^nox_lockspace_lost_total/{print \$2}'" 15 | tr -dc '0-9')
         [ "${after:-0}" -gt "${before[$n]}" ] || { verdict=FAIL; reason+="$n-loss-not-counted "; }
         local restarted; restarted=$(s "$ip" "journalctl -u $NOXD_UNIT --since '-10min' --no-pager | grep -c 'joined lockspace' || true" 20 | tr -dc '0-9')

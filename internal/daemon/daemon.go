@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -79,7 +80,8 @@ type Daemon struct {
 	stats    stats
 	pr       *scsipr.Dev // non-nil when the pool is in PR mode on this node
 	ready    atomic.Bool
-	bg       sync.Once // the background loops start once, on the first join; later joins (io_timeout change, lockspace loss) reuse them
+	linkGone atomic.Bool // the configured device link is missing (ensureLink)
+	bg       sync.Once   // the background loops start once, on the first join; later joins (io_timeout change, lockspace loss) reuse them
 	lg       *log.Logger
 }
 
@@ -185,6 +187,7 @@ func (d *Daemon) ioTimeout() int {
 
 func (d *Daemon) join() {
 	for {
+		d.ensureLink()
 		t0 := time.Now()
 		err := sanlock.AddLockspaceTimeout(d.ls, d.ioTimeout())
 		if err == nil {
@@ -231,6 +234,9 @@ func (d *Daemon) lockspaceWatch() {
 			misses = 0
 			continue
 		}
+		// An outage shorter than the fail timeout keeps the lockspace but
+		// can still cost the link, and every lease is opened through it.
+		d.ensureLink()
 		joined, err := sanlock.InqLockspace(d.ls)
 		if err != nil {
 			d.lg.Printf("inq_lockspace: %v", err)
@@ -264,7 +270,6 @@ func (d *Daemon) lockspaceWatch() {
 		d.mu.Lock()
 		dropped := len(d.held)
 		d.held = map[string]*held{}
-		d.ls.Path = d.lockspacePath()
 		d.mu.Unlock()
 		d.lg.Printf("lockspace %s lost: sanlock dropped it (no renewal for %d s) and nothing on this host holds a pool volume; rejoining", d.ls.Name, 8*d.ioTimeout())
 		if dropped > 0 {
@@ -274,33 +279,80 @@ func (d *Daemon) lockspaceWatch() {
 	}
 }
 
-// lockspacePath is the path to join the lockspace on: the configured device,
-// or, when that link has gone while the pool stayed open (udev drops a LUN's
-// by-id links while it is offline and does not always put them back), the
-// node the open handle points at, provided it still carries this pool's
-// superblock.
-func (d *Daemon) lockspacePath() string {
+// ensureLink puts the configured by-id link back when udev has dropped it.
+// udev removes a LUN's links when it processes an event while the disk is
+// offline, and nothing makes it look again once the disk answers. sanlock
+// opens the lockspace and every lease by path, so the pool is unusable until
+// the link returns even though the LUN is fine. Called on every join attempt
+// and not just once: when the lockspace is lost the LUN is normally still
+// away, and it may stay away for hours. Asks udev for a change event on the
+// node our handle is open on, and only once that node answers with this
+// pool's superblock.
+func (d *Daemon) ensureLink() {
 	if _, err := os.Stat(d.cfg.Device); err == nil {
-		return d.cfg.Device
+		d.linkGone.Store(false)
+		return
 	}
-	p, err := os.Readlink(fmt.Sprintf("/proc/self/fd/%d", d.pool.Dev.Fd()))
-	if err != nil {
-		d.lg.Printf("%s is gone and the open handle does not resolve (%v); joining on the configured path", d.cfg.Device, err)
-		return d.cfg.Device
+	first := !d.linkGone.Swap(true)
+	if first {
+		d.lg.Printf("%s is gone (udev drops a LUN's links while it is offline); restoring it once the LUN answers", d.cfg.Device)
 	}
-	fresh, err := store.OpenDevice(p)
+	node, err := os.Readlink(fmt.Sprintf("/proc/self/fd/%d", d.pool.Dev.Fd()))
 	if err != nil {
-		d.lg.Printf("%s is gone and %s does not open (%v); joining on the configured path", d.cfg.Device, p, err)
-		return d.cfg.Device
+		return
+	}
+	fresh, err := store.OpenDevice(node)
+	if err != nil {
+		return // still away
 	}
 	q, err := store.Open(fresh)
 	fresh.Close()
-	if err != nil || q.Super.UUIDString() != d.pool.Super.UUIDString() {
-		d.lg.Printf("%s is gone and %s does not carry this pool; joining on the configured path", d.cfg.Device, p)
-		return d.cfg.Device
+	if err != nil {
+		return
 	}
-	d.lg.Printf("%s is gone (udev drops a LUN's by-id links while it is offline); the pool is still open on %s with the same uuid, joining the lockspace there. udevadm trigger --action=change on the disk restores the link", d.cfg.Device, p)
-	return p
+	if q.Super.UUIDString() != d.pool.Super.UUIDString() {
+		if first {
+			d.lg.Printf("%s now carries another pool (%s); leaving it alone", node, q.Super.UUIDString())
+		}
+		return
+	}
+	if err := requestChange(sysBlock, node); err != nil {
+		d.lg.Printf("%s answers but asking udev to restore its link failed: %v", node, err)
+		return
+	}
+	if waitPath(d.cfg.Device, 5*time.Second) {
+		d.linkGone.Store(false)
+		d.lg.Printf("%s answers again; restored %s", node, d.cfg.Device)
+	}
+}
+
+// sysBlock is where the kernel lists block devices (a variable for tests).
+var sysBlock = "/sys/class/block"
+
+// requestChange has the kernel emit a change uevent for a block device node,
+// as udevadm trigger --action=change does.
+func requestChange(sys, node string) error {
+	f, err := os.OpenFile(filepath.Join(sys, filepath.Base(node), "uevent"), os.O_WRONLY, 0)
+	if err != nil {
+		return err
+	}
+	_, err = f.WriteString("change")
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
+}
+
+// waitPath waits for path to resolve.
+func waitPath(path string, limit time.Duration) bool {
+	for end := time.Now().Add(limit); ; time.Sleep(100 * time.Millisecond) {
+		if _, err := os.Stat(path); err == nil {
+			return true
+		}
+		if time.Now().After(end) {
+			return false
+		}
+	}
 }
 
 func (d *Daemon) mboxRes() sanlock.Resource {

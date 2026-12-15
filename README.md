@@ -177,9 +177,9 @@ on their own.
   and takes the leases of any dm device that survived again; `nox status`
   shows `ready false` in between and `nox_lockspace_lost_total` counts it.
   If the LUN came back without its by-id link (udev drops the links while a
-  disk is offline and does not always restore them), the rejoin uses the
-  node the pool is still open on, after checking it carries the pool's
-  uuid. Before this watcher such a daemon kept reporting ready while every
+  disk is offline and does not always restore them), noxd keeps checking the
+  node the pool is still open on and, once that carries the pool's uuid
+  again, has udev restore the link, however long the outage was. Before this watcher such a daemon kept reporting ready while every
   operation failed with `sanlock acquire: rv -28` until it was restarted.
 - A lease record this host left behind in an earlier generation (a lease
   held when the lockspace was lost, whose release was never written; or any
@@ -355,7 +355,7 @@ hand; `nox fence --pool NAME --dry-run` reports what it would stop.
   `--login`) or reboot. Enforced-PR and multipath both need the session
   healthy. A LUN that stays attached through the outage can come back
   without its `/dev/disk/by-id` link; `udevadm trigger --action=change
-  /sys/block/<disk>` puts it back (the daemon copes meanwhile, see above).
+  /sys/block/<disk>` puts it back (a running noxd does this by itself, see above).
 - Multipath is untested. The timeout rule above applies to `no_path_retry`
   as well: it must give up before sanlock does.
 

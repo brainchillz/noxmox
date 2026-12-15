@@ -161,8 +161,12 @@ scenario that takes the whole lab down), or `test/chaos/run.sh <name>`.
 - **Must hold:** no node fences (nothing holds a lease, nothing to kill);
   within 60 s of the target returning every daemon reports `ready true`
   again without a restart, `nox_lockspace_lost_total` is 1 on each,
-  `nox create` and `nox delete` work from both nodes and `nox check` is
-  clean. A daemon still answering `rv -28` is the bug this scenario
+  `nox create` and `nox delete` work from both nodes, the configured
+  by-id link exists again and `nox check` is clean. The link must also come
+  back when the LUN is still away at the moment the lockspace is lost: the
+  lab hit that on 2026-11-24 and 2026-12-10, and the daemon, which then
+  looked for the LUN only once, retried the missing path for days
+  (`TestEnsureLink` covers the retry). A daemon still answering `rv -28` is the bug this scenario
   guards: sanlock drops the lockspace, tells no one, and the daemon sat
   with `ready true` and no lockspace until restarted.
 - **Measured:** not yet run. A quicker stand-in for a lab check is
