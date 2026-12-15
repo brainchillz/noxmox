@@ -169,7 +169,12 @@ scenario that takes the whole lab down), or `test/chaos/run.sh <name>`.
   (`TestEnsureLink` covers the retry). A daemon still answering `rv -28` is the bug this scenario
   guards: sanlock drops the lockspace, tells no one, and the daemon sat
   with `ready true` and no lockspace until restarted.
-- **Measured:** not yet run. A quicker stand-in for a lab check is
+- **Measured:** 2026-12-15, same steps by hand with no guest (target portal
+  group disabled through configfs for 110 s): the by-id link vanished on
+  both nodes during the outage, both daemons restored it and rejoined
+  within about 5 s of the target returning, no node fenced, create and
+  delete worked from both. The script itself has not been run. A quicker
+  stand-in for a lab check is
   `sanlock client rem_lockspace -s <lockspace>:<host id>:<device>:1048576`
   under an idle daemon, which drops the lockspace without any I/O outage;
   the watcher should log the loss and "joined lockspace" within 15 s.
